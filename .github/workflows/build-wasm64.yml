@@ -1,0 +1,104 @@
+name: build-wasm64
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: libredwg-web branch or tag to build
+        default: master
+      emsdk:
+        description: Emscripten version
+        default: latest
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        bits: [32, 64]
+    steps:
+      - name: Get libredwg-web source
+        uses: actions/checkout@v4
+        with:
+          repository: mlightcad/libredwg-web
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y autoconf automake libtool texinfo pkg-config
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          cd "$HOME/emsdk"
+          ./emsdk install ${{ inputs.emsdk }}
+          ./emsdk activate ${{ inputs.emsdk }}
+
+      - name: Set 64-bit flags
+        if: matrix.bits == 64
+        working-directory: bindings/javascript
+        run: |
+          sed -i "s/'MAXIMUM_MEMORY=4GB'/'MAXIMUM_MEMORY=16GB', '-s', 'MEMORY64=1'/" script/build-wasm.mjs
+          grep -n "MEMORY64=1" script/build-wasm.mjs
+          echo "EXTRA_CFLAGS=-sMEMORY64=1" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          ./autogen.sh
+          mkdir -p build-wasm && cd build-wasm
+          emconfigure ../configure CFLAGS="-O2 -sUSE_ZLIB=1 -DNDEBUG $EXTRA_CFLAGS" CC=emcc \
+            --enable-release --disable-docs --disable-python --disable-bindings --disable-shared --disable-json
+
+      - name: Compile LibreDWG
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          cd build-wasm
+          emmake make -C src -j"$(nproc)"
+
+      - name: Link wasm
+        working-directory: bindings/javascript
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          pnpm install
+          node script/build-wasm.mjs
+
+      - name: Build JS wrapper (may fail on 64-bit, kept anyway)
+        continue-on-error: true
+        working-directory: bindings/javascript
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          pnpm copy
+          pnpm build
+
+      - name: Record versions
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          {
+            echo "bits=${{ matrix.bits }}"
+            echo "ref=${{ inputs.ref }} commit=$(git rev-parse HEAD)"
+            emcc --version | head -1
+            grep '"version"' bindings/javascript/package.json
+          } > build-wasm/BUILD_INFO.txt
+          cat build-wasm/BUILD_INFO.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libredwg-wasm${{ matrix.bits }}
+          path: |
+            build-wasm/libredwg-web.js
+            build-wasm/libredwg-web.wasm
+            build-wasm/libredwg-web.d.ts
+            build-wasm/BUILD_INFO.txt
+            bindings/javascript/dist/
+          if-no-files-found: error
