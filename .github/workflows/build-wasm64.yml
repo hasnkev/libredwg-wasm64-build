@@ -44,6 +44,11 @@ jobs:
           ./emsdk install ${{ inputs.emsdk }}
           ./emsdk activate ${{ inputs.emsdk }}
 
+      - name: Link with em++
+        working-directory: bindings/javascript
+        run: |
+          sed -i "s/which('emcc')/which('em++')/" script/build-wasm.mjs
+          grep -n "which('em++')" script/build-wasm.mjs
       - name: Set 64-bit flags
         if: matrix.bits == 64
         working-directory: bindings/javascript
